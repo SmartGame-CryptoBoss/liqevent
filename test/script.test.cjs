@@ -5,8 +5,9 @@ const vm = require('node:vm');
 const path = require('node:path');
 
 function fixture(fetchImpl = async () => ({ ok: true, status: 200, json: async () => ({ ok: true, channel: 'telegram' }) }),
-  { landingFormat = 'Інший формат', initialFormat = landingFormat, entryAnchor = false, hash = '' } = {}) {
-  const events = [], pixels = [], observers = [], scripts = [], posts = [], windowHandlers = {};
+  { landingFormat = 'Інший формат', initialFormat = landingFormat, entryAnchor = false, hash = '', mobileBar = false } = {}) {
+  const events = [], pixels = [], observers = [], scripts = [], posts = [], windowHandlers = {}, documentHandlers = {};
+  const frameCallbacks = [], scrolls = [], focusCalls = [];
   const element = (extra = {}) => {
     const attributes = {}, handlers = {}, listeners = {}, classes = new Set();
     return {
@@ -42,12 +43,14 @@ function fixture(fetchImpl = async () => ({ ok: true, status: 200, json: async (
   const button = element({ querySelector: () => label });
   const form = element({
     values,
+    getBoundingClientRect: () => ({ top: 500 }),
     querySelectorAll: s => s === '[required]' ? fields : [],
     querySelector: s => s === '#lead-form-gifts' ? (entryAnchor ? element() : null)
       : s === '[name="phone_or_telegram"]' ? fields[1] : s === 'select[name="event_type"]' ? format : button,
     reset: () => { Object.keys(values).forEach(k => { values[k] = k === 'event_type' ? landingFormat : ''; }); }
   });
-  const status = element(), intro = element(), contact = element(), widget = element();
+  const status = element(), intro = element({ focus: (options) => focusCalls.push(options) }), contact = element(), widget = element();
+  const quickActions = mobileBar ? element({ contains: (target) => Boolean(target.inQuickActions), getBoundingClientRect: () => ({ top: 500, height: 60 }) }) : null;
   const hero = element({ href: 'https://liqevent.com/?utm_source=meta#lead-form', textContent: 'CTA', dataset: { track: 'lead_cta_click', trackLocation: 'hero' } });
   hero.setAttribute('href', '#lead-form');
   const pricing = element({ href: hero.href, textContent: 'Pricing', dataset: { track: 'pricing_cta', trackLocation: 'pricing', leadCta: 'true' } });
@@ -64,7 +67,8 @@ function fixture(fetchImpl = async () => ({ ok: true, status: 200, json: async (
   ].map(([track, href]) => element({ href, textContent: track, dataset: { track, trackLocation: 'test_contact' } }));
   const window = { LIQEVENT_CONFIG: { leadEndpoint: 'https://example.test/leads', turnstileSiteKey: 'test-key' },
     gtag: (...args) => events.push(args), fbq: (...args) => pixels.push(args), dataLayer: [],
-    addEventListener(name, fn) { windowHandlers[name] = fn; }, setTimeout() {}, requestAnimationFrame() {}, scrollY: 0,
+    addEventListener(name, fn) { windowHandlers[name] = fn; }, setTimeout() {}, requestAnimationFrame(fn) { frameCallbacks.push(fn); }, scrollY: 0, innerHeight: 568,
+    scrollTo: (options) => scrolls.push(options.top),
     location: { hash }, history: { state: null, pushState() {} }
   };
   class Observer {
@@ -75,10 +79,11 @@ function fixture(fetchImpl = async () => ({ ok: true, status: 200, json: async (
   }
   window.IntersectionObserver = Observer;
   const document = {
-    querySelector: s => ({ '#lead-form': form, '#form-status': status, '#form-intro': intro, '#contact': contact, '#turnstile-widget': widget })[s] || null,
+    querySelector: s => ({ '#lead-form': form, '#form-status': status, '#form-intro': intro, '#contact': contact, '#turnstile-widget': widget, '.quick-actions': quickActions })[s] || null,
     querySelectorAll: s => s === '[data-track]' ? [hero, pricing, ...ctas, ...channelLinks]
       : s === 'a[href="#lead-form"]' ? [hero, pricing, ...ctas] : [],
-    body: element(), createElement: () => element(), head: { appendChild: script => scripts.push(script) }
+    body: element(), documentElement: { style: {} }, addEventListener(name, fn) { documentHandlers[name] = fn; },
+    createElement: () => element(), head: { appendChild: script => scripts.push(script) }
   };
   const context = { window, document, IntersectionObserver: Observer,
     FormData: class { constructor(f) { this.f = f; } get(name) { return this.f.values[name] || ''; } },
@@ -92,8 +97,40 @@ function fixture(fetchImpl = async () => ({ ok: true, status: 200, json: async (
   const submit = () => form.handlers.submit({ preventDefault() {} });
   const count = name => events.filter(e => e[0] === 'event' && e[1] === name).length;
   const leadCount = () => pixels.filter(e => e[0] === 'track' && e[1] === 'Lead').length;
-  return { events, pixels, observers, scripts, posts, form, status, hero, pricing, ctas, channelLinks, values, fields, format, verify, submit, count, leadCount, window, windowHandlers };
+  const runFrames = () => { for (const fn of frameCallbacks.splice(0)) fn(); };
+  return { events, pixels, observers, scripts, posts, form, status, hero, pricing, ctas, channelLinks, values, fields, format, verify, submit, count, leadCount, window, windowHandlers, document, documentHandlers, intro, runFrames, scrolls, focusCalls };
 }
+
+test('keyboard CTA focuses only the introduction while pointer and synthetic clicks keep focus', () => {
+  for (const [click, focuses] of [[{isTrusted:true, detail:0},1], [{isTrusted:true, detail:1},0], [{isTrusted:false, detail:0},0]]) {
+    const f = fixture();
+    assert.equal(f.intro.getAttribute('tabindex'), '-1');
+    f.hero.handlers.click(click);
+    f.runFrames();
+    assert.deepEqual(f.scrolls, [488]);
+    assert.equal(f.focusCalls.length, focuses);
+    if (focuses) assert.equal(f.focusCalls[0].preventScroll, true);
+    assert.equal(f.count('lead_cta_click'), 1);
+    assert.equal(f.count('form_start'), 0);
+    assert.equal(f.posts.length, 0);
+  }
+});
+
+test('active controls behind the mobile bar are revealed without focusing or dispatching events', () => {
+  const f = fixture(undefined, { mobileBar: true });
+  const target = { getBoundingClientRect: () => ({top:497,bottom:554,height:57}) };
+  f.document.activeElement = target;
+  f.documentHandlers.focusin({target}); f.runFrames();
+  assert.deepEqual(f.scrolls, [62]);
+  for (const other of [{ ...target, inQuickActions: true }, {getBoundingClientRect: () => ({top:320,bottom:380,height:60})}]) {
+    f.document.activeElement = other;
+    f.documentHandlers.focusin({target:other}); f.runFrames();
+  }
+  f.documentHandlers.focusin({target}); f.runFrames();
+  assert.deepEqual(f.scrolls, [62]);
+  assert.equal(f.focusCalls.length, 0);
+  assert.equal(f.count('form_start'), 0);
+});
 
 test('trusted static Gifts alias silently selects a format, not attribution or a conversion', () => {
   const f = fixture(undefined, {landingFormat: '', entryAnchor: true, hash: '#lead-form-gifts'});
