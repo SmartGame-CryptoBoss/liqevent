@@ -83,6 +83,7 @@
   });
 
   const leadForm = document.querySelector('#lead-form');
+  const formIntro = document.querySelector('#form-intro');
   const eventFormat = leadForm?.querySelector('select[name="event_type"]');
   const landingFormat = Array.from(eventFormat?.options || []).find((option) => option.defaultSelected)?.value || '';
   // A browser-restored choice and a visitor's later selection take precedence.
@@ -109,30 +110,58 @@
     applyEntryFormat();
     window.addEventListener('hashchange', applyEntryFormat);
   }
-  // Use one deterministic landing position for every application CTA. Long native
-  // smooth anchor jumps can stop early in mobile Safari; never focus an input here.
+  // Use one deterministic landing position for each form CTA. Keyboard activation
+  // transfers focus to the introduction; pointer activation never focuses a field.
   if (leadForm) {
+    const keyboardDestination = formIntro || leadForm;
+    keyboardDestination.setAttribute('tabindex', '-1');
+
+    const scrollInstant = (top) => {
+      const root = document.documentElement;
+      const previousBehavior = root.style.scrollBehavior;
+      root.style.scrollBehavior = 'auto';
+      window.scrollTo({ top, behavior: 'auto' });
+      root.style.scrollBehavior = previousBehavior;
+    };
+
     const showLeadForm = (event) => {
       if (event.button > 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
+      const fromKeyboard = event.isTrusted && event.detail === 0;
       applyCtaFormat(event.currentTarget);
       closeMenu();
       if (window.location.hash !== '#lead-form') {
         window.history.pushState(window.history.state, '', '#lead-form');
       }
       window.requestAnimationFrame(() => {
-        const root = document.documentElement;
-        const previousBehavior = root.style.scrollBehavior;
-        root.style.scrollBehavior = 'auto';
         const headerBottom = Math.max(0, header?.getBoundingClientRect().bottom || 0);
         const top = Math.max(0, window.scrollY + leadForm.getBoundingClientRect().top - headerBottom - 12);
-        window.scrollTo({ top, behavior: 'auto' });
-        root.style.scrollBehavior = previousBehavior;
+        scrollInstant(top);
+        if (fromKeyboard) keyboardDestination.focus({ preventScroll: true });
       });
     };
     document.querySelectorAll('a[href="#lead-form"]').forEach((link) => {
       link.addEventListener('click', showLeadForm);
     });
+
+    const quickActions = document.querySelector('.quick-actions');
+    if (quickActions) {
+      // Native Tab scrolling can leave the focused control behind the fixed bar.
+      // Keep the bar and its contact links available; reveal the control above it.
+      document.addEventListener('focusin', ({ target }) => {
+        if (quickActions.contains(target)) return;
+        window.requestAnimationFrame(() => {
+          if (document.activeElement !== target) return;
+          const bar = quickActions.getBoundingClientRect();
+          if (!bar.height || bar.top <= 0 || bar.top >= window.innerHeight) return;
+          const control = target.getBoundingClientRect();
+          if (!control.height || control.bottom <= bar.top - 8) return;
+          const headerBottom = Math.max(0, header?.getBoundingClientRect().bottom || 0);
+          const shift = Math.min(control.bottom - bar.top + 8, control.top - headerBottom - 8);
+          if (shift > 0) scrollInstant(window.scrollY + shift);
+        });
+      });
+    }
   }
   const contactSection = document.querySelector('#contact');
   const formStatus = document.querySelector('#form-status');
@@ -149,7 +178,6 @@
   });
 
   // Observe the form introduction, not a percentage of the entire tall form.
-  const formIntro = document.querySelector('#form-intro');
   if (formIntro && 'IntersectionObserver' in window) {
     const formObserver = new IntersectionObserver((entries) => {
       if (!entries.some((entry) => entry.isIntersecting && entry.intersectionRatio >= 0.5)) return;
