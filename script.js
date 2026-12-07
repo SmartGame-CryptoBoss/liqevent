@@ -6,19 +6,28 @@
   const menuBtn = document.querySelector('.menu-btn');
   const mobileMenu = document.querySelector('.mobile-menu');
 
-  const trackEvent = (name, params = {}) => {
-    if (typeof window.gtag === 'function') {
-      window.gtag('event', name, params);
-    } else {
-      window.dataLayer = window.dataLayer || [];
-      window.dataLayer.push({ event: name, ...params });
-    }
-    if (typeof window.fbq === 'function') window.fbq('trackCustom', name, params);
+  const safelyTrack = (send) => {
+    try { send(); } catch (_) { /* Analytics must not interrupt lead delivery. */ }
   };
 
-  const pushDataLayerEvent = (name, params = {}) => {
+  const pushDataLayerEvent = (name, params = {}) => safelyTrack(() => {
     window.dataLayer = window.dataLayer || [];
     window.dataLayer.push({ event: name, ...params });
+  });
+
+  const trackMeta = (...args) => safelyTrack(() => {
+    if (typeof window.fbq === 'function') window.fbq(...args);
+  });
+
+  const trackEvent = (name, params = {}) => {
+    safelyTrack(() => {
+      if (typeof window.gtag === 'function') {
+        window.gtag('event', name, params);
+      } else {
+        pushDataLayerEvent(name, params);
+      }
+    });
+    trackMeta('trackCustom', name, params);
   };
 
   window.addEventListener('scroll', () => {
@@ -382,9 +391,7 @@
     if (event.target.matches('[aria-invalid="true"]')) event.target.setAttribute('aria-invalid', 'false');
   }, { once: false });
 
-  leadForm?.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    if (isSubmitting) return;
+  const submitLead = async () => {
     trackFormEvent('form_submit_attempt');
     setStatus('');
     if (!validateForm()) return;
@@ -413,7 +420,6 @@
     const submitButton = leadForm.querySelector('button[type="submit"]');
     const buttonLabel = submitButton?.querySelector('.button-label');
     const originalLabel = buttonLabel?.textContent || 'Надіслати заявку';
-    isSubmitting = true;
     submitButton?.setAttribute('disabled', '');
     if (buttonLabel) buttonLabel.textContent = 'Надсилаємо…';
 
@@ -436,7 +442,7 @@
       };
       trackEvent('generate_lead', conversionContext);
       pushDataLayerEvent('lead_success', conversionContext);
-      if (typeof window.fbq === 'function') window.fbq('track', 'Lead');
+      trackMeta('track', 'Lead');
       formStarted = false;
     } catch (error) {
       resetTurnstile();
@@ -446,9 +452,19 @@
         response_status: Number(error.status || 0)
       });
     } finally {
-      isSubmitting = false;
       submitButton?.removeAttribute('disabled');
       if (buttonLabel) buttonLabel.textContent = originalLabel;
+    }
+  };
+
+  leadForm?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (isSubmitting) return;
+    isSubmitting = true;
+    try {
+      await submitLead();
+    } finally {
+      isSubmitting = false;
     }
   });
 })();

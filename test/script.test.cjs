@@ -303,3 +303,142 @@ test('invalid email cannot trigger a delivery or a conversion', async () => {
   assert.equal(f.count('form_validation_error'), 1);
   assert.equal(f.leadCount(), 0);
 });
+
+function assertIsolatedLeadDelivery(f, channel) {
+  assert.equal(f.posts.length, 1);
+  assert.match(f.status.className, /\bsuccess\b/);
+  assert.match(f.status.textContent, /Заявку отримано/);
+  assert.equal(f.form.querySelector('button[type="submit"]').getAttribute('disabled'), undefined);
+  assert.equal(f.form.querySelector('button[type="submit"]').querySelector('.button-label').textContent, 'Надіслати заявку');
+  for (const [method, event, params] of [...f.events, ...f.pixels]) {
+    assert.notEqual(event, 'form_submit_error');
+    if (event === 'generate_lead') {
+      assert.equal(params.delivery_channel, channel);
+      assert.equal(params.form_id, 'lead-form');
+    }
+  }
+  for (const item of f.window.dataLayer) {
+    assert.notEqual(item.event, 'form_submit_error');
+    if (['generate_lead', 'lead_success'].includes(item.event)) {
+      assert.equal(item.delivery_channel, channel);
+      assert.equal(item.form_id, 'lead-form');
+    }
+  }
+}
+
+for (const stage of ['before', 'after']) {
+  for (const sink of ['gtag', 'fbq', 'dataLayer']) {
+    const channel = stage === 'before' ? 'telegram' : 'formspree';
+    test(`${sink} throws ${stage} emit: ${channel} delivery succeeds without retrying a vendor`, async () => {
+      const f = fixture(async () => ({ ok: true, status: 200, json: async () => ({ ok: true, channel }) }));
+      f.verify();
+      const failedEvents = sink === 'gtag' ? ['form_submit_attempt', 'generate_lead'] :
+        sink === 'fbq' ? ['form_submit_attempt', 'generate_lead', 'Lead'] :
+          ['form_submit_attempt', 'generate_lead', 'lead_success'];
+      const attempts = [];
+      const original = sink === 'dataLayer' ? f.window.dataLayer.push : f.window[sink];
+      function faulty(...args) {
+        const event = sink === 'dataLayer' ? args[0].event : args[1];
+        const shouldThrow = failedEvents.includes(event);
+        if (shouldThrow) attempts.push(event);
+        if (shouldThrow && stage === 'before') throw Error('test vendor failed before emit');
+        const result = original.apply(this, args);
+        if (shouldThrow) throw Error('test vendor emitted then failed');
+        return result;
+      }
+      if (sink === 'dataLayer') {
+        delete f.window.gtag;
+        f.window.dataLayer.push = faulty;
+      } else {
+        f.window[sink] = faulty;
+      }
+
+      await f.submit();
+      assertIsolatedLeadDelivery(f, channel);
+      assert.deepEqual(attempts, failedEvents);
+      for (const event of failedEvents) {
+        const count = sink === 'gtag' ? f.count(event) :
+          sink === 'fbq' ? f.pixels.filter(args => args[1] === event).length :
+            f.window.dataLayer.filter(item => item.event === event).length;
+        assert.equal(count, Number(stage === 'after'));
+      }
+      if (sink !== 'gtag' && sink !== 'dataLayer') assert.equal(f.count('generate_lead'), 1);
+      if (sink !== 'fbq') {
+        assert.equal(f.pixels.filter(args => args[0] === 'trackCustom' && args[1] === 'generate_lead').length, 1);
+        assert.equal(f.leadCount(), 1);
+      }
+      if (sink !== 'dataLayer') {
+        assert.equal(f.window.dataLayer.filter(item => item.event === 'lead_success').length, 1);
+        assert.equal(f.window.dataLayer.filter(item => item.event === 'generate_lead').length, 0);
+      }
+      assert.doesNotMatch(JSON.stringify([f.events, f.pixels, f.window.dataLayer]), /@test_liqevent/);
+    });
+  }
+}
+
+test('absent analytics libraries still allow delivery and preserve the single dataLayer fallback', async () => {
+  const f = fixture(); f.verify();
+  delete f.window.gtag;
+  delete f.window.fbq;
+  delete f.window.dataLayer;
+  await f.submit();
+  assertIsolatedLeadDelivery(f, 'telegram');
+  assert.deepEqual(Array.from(f.window.dataLayer, item => item.event), ['form_submit_attempt', 'generate_lead', 'lead_success']);
+  assert.equal(f.leadCount(), 0);
+});
+
+test('submit is locked before analytics can synchronously dispatch a second submit', async () => {
+  const f = fixture(); f.verify();
+  const gtag = f.window.gtag;
+  let reentered;
+  f.window.gtag = (...args) => {
+    gtag(...args);
+    if (args[1] === 'form_submit_attempt' && !reentered) {
+      reentered = true;
+      reentered = f.submit();
+    }
+  };
+  await f.submit();
+  assert.ok(reentered);
+  await reentered;
+  assertIsolatedLeadDelivery(f, 'telegram');
+  assert.equal(f.count('form_submit_attempt'), 1);
+  assert.equal(f.count('generate_lead'), 1);
+  assert.equal(f.window.dataLayer.filter(item => item.event === 'lead_success').length, 1);
+  assert.equal(f.leadCount(), 1);
+});
+
+test('validation releases the submit lock and keeps attempt tracking unchanged', async () => {
+  const f = fixture();
+  f.verify();
+  f.values.client_name = '';
+  await f.submit();
+  assert.equal(f.posts.length, 0);
+  assert.equal(f.count('form_submit_attempt'), 1);
+  assert.equal(f.count('form_validation_error'), 1);
+  f.values.client_name = 'TEST';
+  await f.submit();
+  assertIsolatedLeadDelivery(f, 'telegram');
+  assert.equal(f.count('form_submit_attempt'), 2);
+  assert.equal(f.count('generate_lead'), 1);
+  assert.equal(f.leadCount(), 1);
+});
+
+test('a Worker HTTP 502 still shows delivery failure when pre-submit and error analytics throw', async () => {
+  const f = fixture(async () => ({ ok: false, status: 502, json: async () => ({ code: 'delivery_failed' }) }));
+  f.verify();
+  const attempts = [];
+  f.window.gtag = (...args) => { attempts.push(['gtag', args[1]]); throw Error('test gtag failure'); };
+  f.window.fbq = (...args) => { attempts.push(['fbq', args[1]]); throw Error('test fbq failure'); };
+  await f.submit();
+  assert.equal(f.posts.length, 1);
+  assert.match(f.status.className, /\berror\b/);
+  assert.match(f.status.textContent, /Не вдалося надіслати заявку/);
+  assert.equal(f.form.querySelector('button[type="submit"]').getAttribute('disabled'), undefined);
+  assert.deepEqual(attempts, [
+    ['gtag', 'form_submit_attempt'], ['fbq', 'form_submit_attempt'],
+    ['gtag', 'form_submit_error'], ['fbq', 'form_submit_error']
+  ]);
+  assert.equal(f.window.dataLayer.filter(item => item.event === 'lead_success').length, 0);
+  assert.equal(f.leadCount(), 0);
+});
