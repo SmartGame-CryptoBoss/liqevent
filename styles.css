@@ -214,3 +214,12 @@ html:has(.lead-form-route-anchor:target){scroll-behavior:auto}
   #services .service-grid{grid-template-columns:minmax(0,1fr)}
   #services .service-card{min-width:0;padding-inline:16px}
 }
+
+.client-strip{grid-template-columns:repeat(5,minmax(0,1fr))}
+.client-logo--brand{width:min(100%,138px);filter:none;opacity:1}
+.client-logo--bobkova,.client-logo--rwsbank{max-width:min(100%,138px)}
+@media(max-width:720px){
+  .client-strip{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .client-strip .client-logo-card:last-child{grid-column:auto}
+  .client-strip .client-logo-card:last-child .client-logo{max-width:100%}
+}
