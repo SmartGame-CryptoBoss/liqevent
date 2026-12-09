@@ -21,3 +21,7 @@
 .owner-safety-note strong{color:#fff7fc}
 @media(max-width:760px){.owner-proof,.owner-safety{padding:29px 0}.owner-proof .owner-proof-heading{grid-template-columns:1fr;gap:15px}.owner-metrics{gap:7px}.owner-metrics div{padding-left:8px}.owner-metrics dt{font-size:23px}.owner-metrics dd{font-size:14px}.owner-logos{grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}.owner-logos li{padding:5px;min-height:45px}.owner-logos img{height:29px}.owner-safety-grid{grid-template-columns:1fr;gap:8px}}
 @media(max-width:440px){.owner-metrics{grid-template-columns:minmax(0,.75fr) minmax(0,1.25fr)}.owner-metrics div:last-child{grid-column:1/-1}}
+
+.owner-logos{grid-template-columns:repeat(5,minmax(0,1fr))}
+.owner-logos img[src$="/alviva.png"]{height:40px}
+@media(max-width:760px){.owner-logos{grid-template-columns:repeat(2,minmax(0,1fr))}}
